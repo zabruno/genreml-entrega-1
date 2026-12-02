@@ -1,4 +1,5 @@
 .env
+docs/
 
 # airflow_settings.yaml normalmente se ignora porque ahí van credenciales.
 # El nuestro sólo declara la URL de la PokéAPI, que es pública, así que se

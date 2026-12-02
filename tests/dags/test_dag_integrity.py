@@ -1,41 +1,44 @@
-"""Chequeos mínimos sobre el DAG: que parsee, que tenga dueño y reintentos."""
+"""Pruebas de carga y configuración del DAG GenreML."""
+
+from pathlib import Path
+
+import pytest
 from airflow.models import DagBag
 
 
-def test_no_import_errors():
-    dagbag = DagBag(include_examples=False)
-    assert not dagbag.import_errors, f"errores de import: {dagbag.import_errors}"
+DAGS_DIR = Path(__file__).resolve().parents[2] / "dags"
+PIPELINE_TASKS = (
+    "resolve_source_revision",
+    "land_bronze",
+    "inspect_bronze",
+    "build_silver",
+    "validate_silver",
+    "publish_dataset",
+)
 
 
-def test_dag_fifa():
-    dagbag = DagBag(include_examples=False)
-    dag = dagbag.get_dag("fifa_ingest")
-    assert dag is not None
-    ids = set(dag.task_dict)
-    esperadas = {"wait_for_source", "check_source", "has_new_snapshot",
-                 "discover_leagues", "scrape_league", "consolidate",
-                 "load_frozen", "validate", "save"}
-    assert esperadas <= ids, f"faltan tareas: {esperadas - ids}"
+@pytest.fixture(scope="module")
+def genreml_dag():
+    dag_bag = DagBag(dag_folder=str(DAGS_DIR), include_examples=False)
+    assert not dag_bag.import_errors, dag_bag.import_errors
+    assert "GenreML" in dag_bag.dags
+    return dag_bag.dags["GenreML"]
 
 
-def test_dag_pokemon():
-    dagbag = DagBag(include_examples=False)
-    dag = dagbag.get_dag("pokemon_api")
-    assert dag is not None
-    ids = set(dag.task_dict)
-    esperadas = {"listar_pokemon", "traer_atributos", "traer_especies",
-                 "combinar_y_guardar"}
-    assert esperadas <= ids, f"faltan tareas: {esperadas - ids}"
+def test_pipeline_task_order(genreml_dag):
+    assert set(genreml_dag.task_ids) == set(PIPELINE_TASKS)
+    assert not genreml_dag.get_task(PIPELINE_TASKS[0]).upstream_task_ids
+    for upstream, downstream in zip(PIPELINE_TASKS, PIPELINE_TASKS[1:]):
+        assert genreml_dag.get_task(downstream).upstream_task_ids == {upstream}
 
 
-def test_fifa_corre_programado():
-    """El DAG canónico se programa; el de ejemplo se dispara a mano."""
-    dagbag = DagBag(include_examples=False)
-    assert dagbag.get_dag("fifa_ingest").schedule == "@daily"
-    assert dagbag.get_dag("pokemon_api").schedule is None
+def test_manual_trigger_configuration(genreml_dag):
+    assert not genreml_dag.timetable.can_be_scheduled
+    assert genreml_dag.catchup is False
+    assert genreml_dag.params["force"] is False
 
 
-def test_ambos_dags_registrados():
-    """La cátedra publica exactamente estos dos DAGs, ni uno más."""
-    dagbag = DagBag(include_examples=False)
-    assert set(dagbag.dag_ids) == {"fifa_ingest", "pokemon_api"}
+def test_download_retries(genreml_dag):
+    download = genreml_dag.get_task("land_bronze")
+    assert download.retries == 2
+    assert download.retry_delay.total_seconds() == 30
